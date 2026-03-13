@@ -1,0 +1,396 @@
+import SwiftUI
+import Combine
+import Charts // 导入原生图表框架
+
+// MARK: - App 入口
+@main
+struct ContentView: App {
+    @StateObject private var viewModel = ROIViewModel()
+    
+    var body: some Scene {
+        WindowGroup {
+            MainDiagnosticView()
+                .environmentObject(viewModel)
+        }
+    }
+}
+
+// MARK: - 1. 业务模型
+struct ProfitData: Identifiable {
+    let id = UUID()
+    let type: String
+    let amount: Double
+}
+
+struct BusinessMetrics {
+    var monthlyRevenue: Double = 120000
+    var monthlyRent: Double = 25000
+    var laborCost: Double = 30000
+    var materialCostRatio: Double = 0.35
+    var otherExpenses: Double = 8000
+    
+    var dailyOrders: Double = 40
+    var averageOrderValue: Double = 88
+    
+    var currentMonthlyProfit: Double {
+        let costOfGoods = monthlyRevenue * materialCostRatio
+        return monthlyRevenue - costOfGoods - monthlyRent - laborCost - otherExpenses
+    }
+    
+    var incrementalMonthlyProfit: Double {
+        let groupBuyRevenue = dailyOrders * 30 * averageOrderValue
+        let foodCost = groupBuyRevenue * materialCostRatio
+        let platformFee = groupBuyRevenue * 0.05
+        return groupBuyRevenue - foodCost - platformFee
+    }
+    
+    var futureMonthlyProfit: Double {
+        return currentMonthlyProfit + incrementalMonthlyProfit
+    }
+    
+    var chartData: [ProfitData] {
+        [
+            ProfitData(type: "当前利润", amount: currentMonthlyProfit),
+            ProfitData(type: "上线预估", amount: futureMonthlyProfit)
+        ]
+    }
+}
+
+// MARK: - 2. 视图模型
+class ROIViewModel: ObservableObject {
+    @Published var metrics = BusinessMetrics()
+    @Published var currentStep: Int = 0
+    @Published var showReport = false
+    
+    func formatCurrency(_ value: Double) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .currency
+        formatter.currencySymbol = "¥"
+        formatter.maximumFractionDigits = 0
+        return formatter.string(from: NSNumber(value: value)) ?? "¥0"
+    }
+}
+
+// MARK: - 3. 主交互视图
+struct MainDiagnosticView: View {
+    @EnvironmentObject var viewModel: ROIViewModel
+    
+    var body: some View {
+        ZStack {
+            Color(red: 0.97, green: 0.98, blue: 1.0).ignoresSafeArea()
+            
+            VStack(spacing: 0) {
+                CustomHeader()
+                
+                Picker("", selection: $viewModel.currentStep) {
+                    Text("经营现状").tag(0)
+                    Text("方案模拟").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .padding()
+
+                ZStack {
+                    if viewModel.currentStep == 0 {
+                        CurrentStatusView()
+                            .transition(.asymmetric(insertion: .move(edge: .leading), removal: .move(edge: .trailing)))
+                    } else {
+                        SimulationView()
+                            .transition(.asymmetric(insertion: .move(edge: .trailing), removal: .move(edge: .leading)))
+                    }
+                }
+                .animation(.spring(response: 0.4, dampingFraction: 0.8), value: viewModel.currentStep)
+                
+                Spacer()
+                
+                LiveDashboardBottomBar()
+            }
+        }
+        .sheet(isPresented: $viewModel.showReport) {
+            FullReportView()
+        }
+    }
+}
+
+// MARK: - 4. 分步输入组件
+struct CurrentStatusView: View {
+    @EnvironmentObject var viewModel: ROIViewModel
+    
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                DiagnosticCard(title: "月营收规模", icon: "chart.bar.fill", color: .orange) {
+                    SliderRow(title: "当前月营业额", value: $viewModel.metrics.monthlyRevenue, range: 20000...1000000, step: 5000, prefix: "¥")
+                }
+                
+                DiagnosticCard(title: "核心成本支出", icon: "briefcase.fill", color: .indigo) {
+                    VStack(spacing: 20) {
+                        SliderRow(title: "月租金成本", value: $viewModel.metrics.monthlyRent, range: 0...100000, step: 1000, prefix: "¥")
+                        SliderRow(title: "月人工工资", value: $viewModel.metrics.laborCost, range: 0...100000, step: 1000, prefix: "¥")
+                        SliderRow(title: "食材成本率", value: $viewModel.metrics.materialCostRatio, range: 0.1...0.7, step: 0.01, isPercent: true)
+                    }
+                }
+            }
+            .padding()
+        }
+    }
+}
+
+struct SimulationView: View {
+    @EnvironmentObject var viewModel: ROIViewModel
+    
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                DiagnosticCard(title: "团购引流设定", icon: "target", color: .blue) {
+                    VStack(spacing: 20) {
+                        SliderRow(title: "预计日均核销", value: $viewModel.metrics.dailyOrders, range: 0...300, step: 5, suffix: "单")
+                        SliderRow(title: "套餐客单价", value: $viewModel.metrics.averageOrderValue, range: 10...800, step: 1, prefix: "¥")
+                    }
+                }
+                
+                HStack(spacing: 12) {
+                    Image(systemName: "sparkles").foregroundColor(.blue)
+                    let contribution = viewModel.metrics.averageOrderValue * (1 - viewModel.metrics.materialCostRatio - 0.05)
+                    Text("提示：基于目前成本率，每增加1单可贡献约 \(viewModel.formatCurrency(contribution)) 净利润")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .padding()
+                .background(Color.blue.opacity(0.05))
+                .cornerRadius(12)
+                .padding(.horizontal)
+            }
+            .padding()
+        }
+    }
+}
+
+// MARK: - 5. 核心报告页 (带图表)
+struct FullReportView: View {
+    @EnvironmentObject var viewModel: ROIViewModel
+    @Environment(\.dismiss) var dismiss
+    
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(spacing: 30) {
+                    // 1. 利润对比图表卡片
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text("月度利润对比分析")
+                            .font(.headline)
+                        
+                        // 简化图表实现以避免编译超时
+                        Chart(viewModel.metrics.chartData) { item in
+                            BarMark(
+                                x: .value("Type", item.type),
+                                y: .value("Amount", item.amount),
+                                width: .fixed(60)
+                            )
+                            .foregroundStyle(item.type == "当前利润" ? Color.gray.gradient : Color.green.gradient)
+                            .cornerRadius(8)
+                        }
+                        .frame(height: 200)
+                        .chartYAxis {
+                            AxisMarks(position: .leading)
+                        }
+                        .padding(.top, 10)
+                        
+                        HStack {
+                            Text("预估利润增长率")
+                                .font(.subheadline).foregroundColor(.secondary)
+                            Spacer()
+                            // 极简化的增长率逻辑
+                            let growth = calculateGrowth()
+                            Text("+\(growth)%")
+                                .font(.title3.bold())
+                                .foregroundColor(.green)
+                        }
+                    }
+                    .padding(24)
+                    .background(Color.white)
+                    .cornerRadius(24)
+                    .shadow(color: .black.opacity(0.05), radius: 10, y: 5)
+                    
+                    // 2. 详细指标分析表格
+                    VStack(spacing: 0) {
+                        ReportRow(title: "原有月利润", value: viewModel.formatCurrency(viewModel.metrics.currentMonthlyProfit), isPositive: viewModel.metrics.currentMonthlyProfit > 0)
+                        Divider()
+                        let addRevenue = viewModel.metrics.dailyOrders * 30 * viewModel.metrics.averageOrderValue
+                        ReportRow(title: "新增团购营收", value: viewModel.formatCurrency(addRevenue), isPositive: true)
+                        Divider()
+                        ReportRow(title: "团购净增利润", value: viewModel.formatCurrency(viewModel.metrics.incrementalMonthlyProfit), isPositive: true)
+                        Divider()
+                        ReportRow(title: "上线后总利润", value: viewModel.formatCurrency(viewModel.metrics.futureMonthlyProfit), isPositive: true, isBold: true)
+                    }
+                    .background(Color.white)
+                    .cornerRadius(20)
+                    
+                    VStack(alignment: .leading, spacing: 12) {
+                        Label("专家建议", systemImage: "lightbulb.fill")
+                            .foregroundColor(.orange)
+                            .font(.headline)
+                        Text("通过团购引流不仅能填补闲时产能空缺，更能分摊店面固定房租成本。目前的参数显示您的边际收益极佳，建议立即上线方案。")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .lineSpacing(4)
+                    }
+                    .padding(20)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.08))
+                    .cornerRadius(18)
+                }
+                .padding()
+            }
+            .background(Color(white: 0.98))
+            .navigationTitle("经营诊断结果")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("关闭") { dismiss() }
+                        .fontWeight(.bold)
+                }
+            }
+        }
+    }
+    
+    // 抽离逻辑函数
+    private func calculateGrowth() -> Int {
+        let incremental = viewModel.metrics.incrementalMonthlyProfit
+        let base = abs(viewModel.metrics.currentMonthlyProfit)
+        if base == 0 { return 0 }
+        return Int((incremental / base) * 100)
+    }
+}
+
+// MARK: - 6. 辅助组件
+struct ReportRow: View {
+    var title: String
+    var value: String
+    var isPositive: Bool
+    var isBold: Bool = false
+    
+    var body: some View {
+        HStack {
+            Text(title).font(isBold ? .headline : .subheadline)
+            Spacer()
+            Text(value)
+                .font(isBold ? .headline : .system(.subheadline, design: .monospaced))
+                .foregroundColor(isPositive ? .primary : .red)
+        }
+        .padding(18)
+    }
+}
+
+struct LiveDashboardBottomBar: View {
+    @EnvironmentObject var viewModel: ROIViewModel
+    
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 20) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("预估新总利润").font(.caption).foregroundColor(.secondary)
+                    Text(viewModel.formatCurrency(viewModel.metrics.futureMonthlyProfit))
+                        .font(.title3.bold())
+                        .foregroundColor(.green)
+                }
+                
+                Spacer()
+                
+                Button(action: {
+                    let impact = UIImpactFeedbackGenerator(style: .medium)
+                    impact.impactOccurred()
+                    viewModel.showReport = true
+                }) {
+                    HStack {
+                        Text("分析报告")
+                        Image(systemName: "chevron.right")
+                    }
+                    .fontWeight(.bold)
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 14)
+                    .background(Color.blue)
+                    .foregroundColor(.white)
+                    .cornerRadius(14)
+                }
+            }
+            .padding(24)
+            .background(Color.white)
+        }
+    }
+}
+
+struct DiagnosticCard<Content: View>: View {
+    var title: String
+    var icon: String
+    var color: Color
+    let content: Content
+    
+    init(title: String, icon: String, color: Color, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.icon = icon
+        self.color = color
+        self.content = content()
+    }
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack {
+                Circle().fill(color.opacity(0.1)).frame(width: 32, height: 32)
+                    .overlay(Image(systemName: icon).foregroundColor(color).font(.system(size: 14)))
+                Text(title).font(.headline)
+            }
+            content
+        }
+        .padding(24)
+        .background(Color.white)
+        .cornerRadius(24)
+        .shadow(color: Color.black.opacity(0.02), radius: 10, y: 5)
+    }
+}
+
+struct SliderRow: View {
+    var title: String
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    var step: Double
+    var prefix: String = ""
+    var suffix: String = ""
+    var isPercent: Bool = false
+    
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text(title).font(.subheadline).foregroundColor(.secondary)
+                Spacer()
+                Text(isPercent ? "\(Int(value * 100))%" : "\(prefix)\(Int(value))\(suffix)")
+                    .font(.system(.body, design: .monospaced)).bold()
+            }
+            Slider(value: $value, in: range, step: step)
+                .tint(.blue)
+        }
+    }
+}
+
+struct CustomHeader: View {
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("BUSINESS ANALYTICS").font(.system(size: 10, weight: .black)).foregroundColor(.blue)
+                Text("智能经营诊断").font(.title3.bold())
+            }
+            Spacer()
+            Circle().fill(Color.white).frame(width: 40, height: 40)
+                .shadow(radius: 2)
+                .overlay(Image(systemName: "chart.pie.fill").foregroundColor(.blue))
+        }
+        .padding(.horizontal)
+        .padding(.top, 10)
+    }
+}
+
+struct ContentView_Previews: PreviewProvider {
+    static var previews: some View {
+        MainDiagnosticView().environmentObject(ROIViewModel())
+    }
+}
